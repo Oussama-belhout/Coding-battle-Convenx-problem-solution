@@ -1,0 +1,294 @@
+# /*******
+# * Read input from STDIN
+# * Use print to output your result to STDOUT.
+# * Use sys.stderr.write() to display debugging information to STDERR
+# * ***/
+import sys
+import math
+
+lines = []
+for line in sys.stdin:
+    lines.append(line.rstrip('\n'))
+
+# Parameters
+SAFETY_MARGIN = 1.0  # Increased further to ensure separation
+MIN_POINTS_PER_CIRCLE = 12
+CLUSTER_MARGIN = 2.0  # Additional margin for clustering
+
+# --- Fonctions DSU (Union-Find) ---
+parent = []
+def find(i):
+    if parent[i] == i:
+        return i
+    parent[i] = find(parent[i])
+    return parent[i]
+
+def union(i, j):
+    root_i = find(i)
+    root_j = find(j)
+    if root_i != root_j:
+        if root_i < root_j:
+            parent[root_j] = root_i
+        else:
+            parent[root_i] = root_j
+
+# --- Fonctions Géométriques ---
+
+def cross_product(p, q, r):
+    val = (q[1] - p[1]) * (r[0] - q[0]) - (q[0] - p[0]) * (r[1] - q[1])
+    return val
+
+def convex_hull(points):
+    if len(points) <= 3:
+        return sorted(points)
+    
+    points.sort()
+    
+    lower = []
+    for p in points:
+        while len(lower) >= 2 and cross_product(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    
+    upper = []
+    for p in reversed(points):
+        while len(upper) >= 2 and cross_product(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    
+    return lower[:-1] + upper[:-1]
+
+def point_in_polygon(point, polygon):
+    """Check if point is inside polygon using ray casting"""
+    x, y = point
+    n = len(polygon)
+    inside = False
+    
+    p1x, p1y = polygon[0]
+    for i in range(1, n + 1):
+        p2x, p2y = polygon[i % n]
+        if y > min(p1y, p2y):
+            if y <= max(p1y, p2y):
+                if x <= max(p1x, p2x):
+                    if p1y != p2y:
+                        xinters = (y - p1y) * (p2x - p1x) / (p2y - p1y) + p1x
+                    if p1x == p2x or x <= xinters:
+                        inside = not inside
+        p1x, p1y = p2x, p2y
+    
+    return inside
+
+def polygons_overlap(poly1, poly2):
+    """Check if two polygons overlap significantly"""
+    # Check if any vertex of poly1 is inside poly2
+    for point in poly1:
+        if point_in_polygon(point, poly2):
+            return True
+    # Check if any vertex of poly2 is inside poly1  
+    for point in poly2:
+        if point_in_polygon(point, poly1):
+            return True
+    return False
+
+def trouver_polygones_optimises_cvx(input_lines):
+    global parent
+    
+    if not input_lines or len(input_lines) < 2:
+        return
+
+    try:
+        elements = input_lines[0].split()
+        N = int(elements[0])
+        S_max = int(elements[1])
+    except:
+        return
+
+    circles = []
+    for i in range(1, N + 1):
+        try:
+            x, y, r = map(float, input_lines[i].split())
+            circles.append({'x': x, 'y': y, 'r': r, 'index': i - 1})
+        except:
+            continue
+            
+    if not circles:
+        return
+
+    # --- Étape 1: Clustering Plus Aggressif ---
+    parent = list(range(N))
+    
+    # First pass: merge intersecting circles
+    for i in range(N):
+        for j in range(i + 1, N):
+            c1 = circles[i]
+            c2 = circles[j]
+            distance = math.sqrt((c1['x'] - c2['x'])**2 + (c1['y'] - c2['y'])**2)
+            
+            # Merge if circles intersect or are very close
+            if distance <= c1['r'] + c2['r'] + CLUSTER_MARGIN:
+                union(i, j)
+    
+    # Second pass: check polygon overlaps and merge if needed
+    changed = True
+    max_merge_passes = 3
+    
+    for pass_num in range(max_merge_passes):
+        if not changed:
+            break
+        changed = False
+        
+        # Create temporary polygons for overlap checking
+        groups_temp = {}
+        for i in range(N):
+            root = find(i)
+            if root not in groups_temp:
+                groups_temp[root] = []
+            groups_temp[root].append(circles[i])
+        
+        polygons_temp = {}
+        for root, circle_group in groups_temp.items():
+            points = []
+            for circle in circle_group:
+                num_points = max(MIN_POINTS_PER_CIRCLE, int(2 * math.pi * circle['r'] / 10))
+                for k in range(num_points):
+                    angle = 2 * math.pi * k / num_points
+                    px = circle['x'] + (circle['r'] + SAFETY_MARGIN) * math.cos(angle)
+                    py = circle['y'] + (circle['r'] + SAFETY_MARGIN) * math.sin(angle)
+                    points.append((px, py))
+            if len(points) >= 3:
+                polygons_temp[root] = convex_hull(points)
+        
+        # Check for overlaps and merge groups
+        roots = list(polygons_temp.keys())
+        for i in range(len(roots)):
+            for j in range(i + 1, len(roots)):
+                if roots[i] != roots[j] and polygons_temp[roots[i]] and polygons_temp[roots[j]]:
+                    if polygons_overlap(polygons_temp[roots[i]], polygons_temp[roots[j]]):
+                        # Merge these groups
+                        old_root1 = roots[i]
+                        old_root2 = roots[j]
+                        union(old_root1, old_root2)
+                        changed = True
+        
+        sys.stderr.write(f"Merge pass {pass_num + 1}: {len(set(find(i) for i in range(N)))} groups\n")
+
+    # --- Étape 2: Génération des Polygones Finaux ---
+    groups_circles = {}
+    groups_all_points = {}
+    
+    for i in range(N):
+        root = find(i)
+        c = circles[i]
+        
+        if root not in groups_circles:
+            groups_circles[root] = []
+            groups_all_points[root] = []
+            
+        groups_circles[root].append(c)
+        
+        # Generate points for convex hull
+        num_points = max(MIN_POINTS_PER_CIRCLE, int(2 * math.pi * c['r'] / 8))
+        for k in range(num_points):
+            angle = 2 * math.pi * k / num_points
+            px = c['x'] + (c['r'] + SAFETY_MARGIN) * math.cos(angle)
+            py = c['y'] + (c['r'] + SAFETY_MARGIN) * math.sin(angle)
+            groups_all_points[root].append((px, py))
+
+    polygons = {}
+    valid_roots = []
+    
+    for root in groups_all_points:
+        if len(groups_all_points[root]) >= 3:
+            hull_points = convex_hull(groups_all_points[root])
+            polygons[root] = hull_points
+            valid_roots.append(root)
+
+    # Final verification: ensure no circle is in multiple polygons
+    circle_coverage = [0] * N
+    for root in valid_roots:
+        polygon = polygons[root]
+        for i, circle in enumerate(circles):
+            if point_in_polygon((circle['x'], circle['y']), polygon):
+                circle_coverage[i] += 1
+    
+    # If any circle is covered by multiple polygons, merge the offending groups
+    for i in range(N):
+        if circle_coverage[i] > 1:
+            sys.stderr.write(f"Circle {i} covered by {circle_coverage[i]} polygons, merging groups\n")
+            # Find all groups that cover this circle
+            covering_roots = []
+            for root in valid_roots:
+                if point_in_polygon((circles[i]['x'], circles[i]['y']), polygons[root]):
+                    covering_roots.append(root)
+            
+            # Merge all covering groups into the first one
+            if covering_roots:
+                main_root = covering_roots[0]
+                for other_root in covering_roots[1:]:
+                    for j in range(N):
+                        if find(j) == other_root:
+                            parent[j] = main_root
+    
+    # Regenerate polygons after final merging
+    groups_circles_final = {}
+    groups_all_points_final = {}
+    
+    for i in range(N):
+        root = find(i)
+        c = circles[i]
+        
+        if root not in groups_circles_final:
+            groups_circles_final[root] = []
+            groups_all_points_final[root] = []
+            
+        groups_circles_final[root].append(c)
+        
+        num_points = max(MIN_POINTS_PER_CIRCLE, int(2 * math.pi * c['r'] / 8))
+        for k in range(num_points):
+            angle = 2 * math.pi * k / num_points
+            px = c['x'] + (c['r'] + SAFETY_MARGIN) * math.cos(angle)
+            py = c['y'] + (c['r'] + SAFETY_MARGIN) * math.sin(angle)
+            groups_all_points_final[root].append((px, py))
+
+    polygons_final = {}
+    
+    for root in groups_all_points_final:
+        if len(groups_all_points_final[root]) >= 3:
+            hull_points = convex_hull(groups_all_points_final[root])
+            polygons_final[root] = hull_points
+
+    # Check segment count
+    segments_total = sum(len(p) for p in polygons_final.values())
+    
+    if segments_total > S_max or not polygons_final:
+        # Fallback to single bounding box
+        sys.stderr.write(f"Fallback to AABB: segments={segments_total}, S_max={S_max}\n")
+        min_x, max_x, min_y, max_y = float('inf'), float('-inf'), float('inf'), float('-inf')
+        for c in circles:
+            min_x = min(min_x, c['x'] - c['r'] - SAFETY_MARGIN)
+            max_x = max(max_x, c['x'] + c['r'] + SAFETY_MARGIN)
+            min_y = min(min_y, c['y'] - c['r'] - SAFETY_MARGIN)
+            max_y = max(max_y, c['y'] + c['r'] + SAFETY_MARGIN)
+        
+        polygons_final = {
+            'global': [
+                (min_x, min_y), (min_x, max_y), (max_x, max_y), (max_x, min_y)
+            ]
+        }
+
+    # --- Étape 3: Formatage de la Sortie ---
+    polygons_output = []
+    
+    for hull_points in polygons_final.values():
+        output_vertices = []
+        for x, y in hull_points:
+            output_vertices.append(f"{x:.1f},{y:.1f}")
+        polygons_output.append(";".join(output_vertices))
+
+    # Debug info
+    sys.stderr.write(f"Final: {len(polygons_final)} polygons, {segments_total} segments\n")
+    
+    print('\n'.join(polygons_output))
+
+# --- Exécution ---
+trouver_polygones_optimises_cvx(lines)
